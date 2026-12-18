@@ -226,3 +226,42 @@ button,.button,.text-button { font-size:14px; min-height:40px; }
  .tool-pool .code-row-actions { grid-column:2; grid-row:1; padding:0; border-left:0; gap:3px; }
  .tool-pool .copy-button svg { display:none; }
 }
+
+/* Keep moderation feedback visible when a filtered row disappears. */
+.admin-row .pill { font-size: 13px; font-weight: 650; }
+.admin-row .admin-hidden {
+  background: #fee4e6;
+  color: #98182d;
+  border: 1px solid #f5b5bf;
+  padding: 3px 12px;
+}
+.admin-row .admin-hidden::before { content: "●"; margin-right: 6px; }
+.admin-notice {
+  position: fixed;
+  z-index: 110;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  right: clamp(12px, 3vw, 40px);
+  width: min(440px, calc(100% - 24px));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 12px 14px 20px;
+  border: 1px solid #526282;
+  border-left: 5px solid #7ce3c4;
+  border-radius: 12px;
+  box-shadow: 0 8px 28px #10162c33;
+  background: #19243f;
+  color: white;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.admin-notice button {
+  margin-left: auto;
+  border: 0;
+  border-radius: 8px;
+  background: #ffffff16;
+  color: white;
+  min-width: 40px;
+}
+.admin-notice button:hover { background: #ffffff30; }

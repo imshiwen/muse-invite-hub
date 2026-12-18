@@ -16,6 +16,35 @@ type AdminData = {
   codePagination: { limit: number; offset: number; total: number };
   local?: boolean;
 };
+type AdminAction = "approve" | "reject" | "retire" | "restore" | "resolve";
+
+function actionNotice(action: AdminAction, code: ManagedCode) {
+  switch (action) {
+    case "retire":
+      return `Hidden ${code.code}. The public list may take up to 15 minutes to update.`;
+    case "reject":
+      return `Rejected ${code.code}. The public list may take up to 15 minutes to update.`;
+    case "restore":
+      return `Restore saved for ${code.code}. The public list may take up to 15 minutes to update.`;
+    case "approve":
+      return code.remaining === 0
+        ? `Approved ${code.code}. It stays hidden while the reported remaining uses are 0.`
+        : `Approved ${code.code}. The public list may take up to 15 minutes to update.`;
+    case "resolve":
+      return `Review and open reports resolved for ${code.code}.`;
+  }
+}
+
+function hiddenReason(code: ManagedCode) {
+  if (code.retired_reason === "replaced") return "Replaced by the owner.";
+  if (code.moderation === "rejected") return "Rejected by an administrator.";
+  if (code.retired_reason === "admin") return "Hidden by an administrator.";
+  if (code.retired_reason === "owner") return "Hidden by the owner.";
+  if (code.remaining === 0) return "The owner reported 0 remaining uses.";
+  if (code.retired_reason === "quota_zero")
+    return "Paused after a previous report of 0 remaining uses.";
+  return "This code is hidden from the public list.";
+}
 export function AdminLogin({ local }: { local: boolean }) {
   const [key, setKey] = useState(""),
     [error, setError] = useState(""),
@@ -84,6 +113,7 @@ export function AdminPanel({ local }: { local: boolean }) {
     [queryText, setQueryText] = useState(""),
     [offset, setOffset] = useState(0),
     [error, setError] = useState(""),
+    [notice, setNotice] = useState<string | null>(null),
     [busy, setBusy] = useState(false);
   async function load(f = filter, q = queryText, start = offset) {
     try {
@@ -107,13 +137,29 @@ export function AdminPanel({ local }: { local: boolean }) {
       .then(setData)
       .catch((e) => setError(message(e)));
   }, []);
-  async function act(action: string, id: string, reason: string) {
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(null), 10000);
+    return () => window.clearTimeout(timeout);
+  }, [notice]);
+  async function act(action: AdminAction, code: ManagedCode, reason: string) {
     setBusy(true);
+    setError("");
+    setNotice(null);
     try {
-      await api("/api/admin/actions", { action, id, reason });
+      const result = await api<{ ok: boolean }>("/api/admin/actions", {
+        action,
+        id: code.id,
+        reason,
+      });
+      if (result.ok !== true)
+        throw new Error("The action could not be completed. Please try again.");
+      setNotice(actionNotice(action, code));
       await load();
+      return true;
     } catch (e) {
       setError(message(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -132,6 +178,18 @@ export function AdminPanel({ local }: { local: boolean }) {
   const filtered = codes;
   return (
     <>
+      {notice && (
+        <div className="admin-notice" role="status">
+          <span>{notice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setNotice(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
       <div className="admin-toolbar">
         <div>
           <span className="eyebrow">Site administration</span>
@@ -253,25 +311,61 @@ function AdminRow({
   code: ManagedCode;
   reports: AdminData["reports"];
   busy: boolean;
-  act: (action: string, id: string, reason: string) => Promise<void>;
+  act: (
+    action: AdminAction,
+    code: ManagedCode,
+    reason: string,
+  ) => Promise<boolean>;
 }) {
   const [reason, setReason] = useState("");
-  function run(action: string) {
-    if (["reject", "retire", "restore"].includes(action) && !reason.trim()) {
-      alert("Please enter a brief reason for the audit log.");
+  const [reasonError, setReasonError] = useState("");
+  const hidden = code.status === "retired";
+  const pendingReview =
+    code.moderation === "pending" &&
+    (!hidden ||
+      (code.remaining === 0 &&
+        (!code.retired_reason || code.retired_reason === "quota_zero")));
+  const canReject = !hidden || pendingReview;
+  const canHide = !hidden && code.moderation !== "pending";
+  const canRestore =
+    hidden &&
+    code.remaining !== 0 &&
+    code.retired_reason !== "replaced" &&
+    (code.retired_reason !== null || code.moderation === "rejected");
+  async function run(action: AdminAction) {
+    if (
+      ["reject", "retire", "restore"].includes(action) &&
+      reason.trim().length < 3
+    ) {
+      setReasonError(
+        "Enter a reason of at least 3 characters for the audit log.",
+      );
       return;
     }
-    void act(action, code.id, reason.trim());
+    setReasonError("");
+    if (await act(action, code, reason.trim())) setReason("");
   }
   return (
     <article className="admin-row">
       <div className="admin-row-top">
         <h3>{code.code}</h3>
         <div>
-          <span className="pill">{code.moderation}</span>{" "}
-          <span className="pill">{code.status}</span>
+          {hidden ? (
+            <span className="pill admin-hidden">Hidden</span>
+          ) : (
+            <>
+              <span className="pill">
+                {code.moderation.replaceAll("_", " ")}
+              </span>{" "}
+              <span className="pill">{code.status.replaceAll("_", " ")}</span>
+            </>
+          )}
         </div>
       </div>
+      {hidden && <p>Reason: {hiddenReason(code)}</p>}
+      {hidden && pendingReview && (
+        <p>This submission is still awaiting review.</p>
+      )}
       <p>
         {code.copy_count} counted copies · {code.work_count} success reports ·{" "}
         {code.fail_count} recent failures
@@ -284,16 +378,38 @@ function AdminRow({
           <p>{new Date(r.created_at).toLocaleString("en")}</p>
         </div>
       ))}
-      <label htmlFor={"reason-" + code.id}>Reason / owner-visible note</label>
-      <input
-        id={"reason-" + code.id}
-        value={reason}
-        onChange={(e) => setReason(e.target.value)}
-        maxLength={500}
-        placeholder="Required for reject, hide or restore"
-      />
+      {(canReject || canHide || canRestore) && (
+        <>
+          <label htmlFor={"reason-" + code.id}>
+            Reason / owner-visible note
+          </label>
+          <input
+            id={"reason-" + code.id}
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
+              if (reasonError) setReasonError("");
+            }}
+            maxLength={500}
+            placeholder="Required for reject, hide or restore"
+            aria-invalid={Boolean(reasonError)}
+            aria-describedby={
+              reasonError ? "reason-error-" + code.id : undefined
+            }
+          />
+          {reasonError && (
+            <p
+              id={"reason-error-" + code.id}
+              className="form-error"
+              role="alert"
+            >
+              {reasonError}
+            </p>
+          )}
+        </>
+      )}
       <div className="management-actions">
-        {code.moderation === "pending" && (
+        {pendingReview && (
           <button
             disabled={busy}
             className="button button-small"
@@ -302,34 +418,40 @@ function AdminRow({
             Approve
           </button>
         )}
-        <button
-          disabled={busy}
-          className="button button-small button-outline"
-          onClick={() => run("reject")}
-        >
-          Reject
-        </button>
-        <button
-          disabled={busy}
-          className="button button-small button-outline"
-          onClick={() => run("retire")}
-        >
-          Hide
-        </button>
-        <button
-          disabled={busy || code.retired_reason === "replaced"}
-          className="button button-small button-outline"
-          onClick={() => run("restore")}
-        >
-          Restore
-        </button>
-        {reports.length > 0 && (
+        {canReject && (
+          <button
+            disabled={busy}
+            className="button button-small button-outline"
+            onClick={() => run("reject")}
+          >
+            Reject
+          </button>
+        )}
+        {canHide && (
+          <button
+            disabled={busy}
+            className="button button-small button-outline"
+            onClick={() => run("retire")}
+          >
+            Hide
+          </button>
+        )}
+        {canRestore && (
+          <button
+            disabled={busy}
+            className="button button-small button-outline"
+            onClick={() => run("restore")}
+          >
+            Restore
+          </button>
+        )}
+        {(reports.length > 0 || code.moderation === "needs_review") && (
           <button
             disabled={busy}
             className="button button-small button-outline"
             onClick={() => run("resolve")}
           >
-            Resolve reports
+            {reports.length > 0 ? "Resolve reports" : "Resolve review"}
           </button>
         )}
       </div>
